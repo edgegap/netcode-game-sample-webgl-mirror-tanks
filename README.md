@@ -14,14 +14,14 @@ Clone or copy the project to a short path on Windows (for example `C:\w\mirror-t
 ## Tutorial
 To test the sample,
 
-- Build, Containerize & Upload the server to Edgegap using the plugin.
-- When creating the app version, add the following port:
-    - Port: `7778`;
-    - Protocol: `WS`;
-    - Name: `gameport`;
-    - Verifications: enabled;
-    - TLS Upgrade: enabled.
-- Deploy a server.
+- Build and containerize the server with the Edgegap plugin (**Build Server**, then **Containerize with Docker**).
+- Push it and create the app version with the API ([Set up with the API](#set-up-with-the-api)):
+    ```powershell
+    $env:EDGEGAP_API_TOKEN = "token <your API token>"
+    ./scripts/edgegap-setup.ps1 -Image <local image> -Only registry
+    ```
+  The script adds the port `gameport` `7778`, protocol `WS`, verifications and TLS Upgrade enabled. The plugin's **Upload to Edgegap** button and the dashboard's version form do the same.
+- Deploy a server (the plugin's **Deploy to cloud**, the dashboard, or `POST /v1/deploy`).
 - In the client `NetworkManager`:
     - Set the Network Address as the deployment's `HOST_URL`;
     - In the web transport (`SimpleWebTransport`), set Client Port Option to `Specify Port` and Custom Client Port to the deployment's external port (the `gameport` mapping, for example `32821`). `Match Webpage Protocol` would use port 443, which does not reach a deployment, and the HUD has no port field;
@@ -51,10 +51,13 @@ Everything lives in `Assets/EdgegapMatchmaking`:
 1. **Install the Edgegap Unity SDK.** In Package Manager, choose **Add package from git URL** and enter `https://github.com/edgegap/edgegap-unity-sdk.git#3.5.5`. Or add `"com.edgegap.unity-sdk": "https://github.com/edgegap/edgegap-unity-sdk.git#3.5.5"` to `Packages/manifest.json`. Keep the `#3.5.5` tag: it is the SDK version this sample was tested with, and a branch such as `#main` would change under you.
 2. **Activate the object.** Open the `MirrorTanks` scene, select `EdgegapMatchmaking` and tick the checkbox next to its name.
 3. **Upload the server.** Build and upload it as in the tutorial above, with the `gameport` port (`7778`, `WS`, TLS Upgrade enabled). Build it after step 2, so the server includes `TanksMatchmakingServer` and stops its deployment when the match is over.
-4. **Create a matchmaker** in the [dashboard](https://app.edgegap.com/matchmaker-management-v2/matchmakers/list) from `matchmaker-config.json`:
-    - Set `application.name` and `application.version` to your app version.
-    - Set `allowed_cors_origins` to the origins that serve your WebGL build. The browser calls the matchmaker directly, so requests from any other origin are blocked.
-5. **Connect the client.** Paste the matchmaker's **API URL** into `Base URL` on `TanksMatchmakingClient`, and its **Auth Token** into `Auth Token`.
+4. **Create a matchmaker** from `matchmaker-config.json` with the API. Set `allowed_cors_origins` to the origins that serve your WebGL build first: the browser calls the matchmaker directly, so requests from any other origin are blocked. The script fills in `application.name` and `application.version`, creates and starts a free matchmaker (it reuses one with the same name) and prints its **URL** and **token**:
+    ```powershell
+    ./scripts/edgegap-setup.ps1 -Image <local image>     # registry, image push, app, version, matchmaker
+    ./scripts/edgegap-setup.ps1 -Only matchmaker         # only the matchmaker
+    ```
+    The dashboard's **Matchmaker → Create Matchmaker** (upload the file) works too.
+5. **Connect the client.** Paste the printed **URL** into `Base URL` on `TanksMatchmakingClient`, and the **token** into `Auth Token`.
 6. **Test.** Build WebGL, host it on an allowed origin, open it in two browser windows, and click **Find Match** in each.
 
 With the example profile, 2 to 4 players are matched together.
@@ -70,6 +73,42 @@ To disable it again, deactivate `EdgegapMatchmaking`. To remove it completely, a
 - **No latency beacons.** The SDK measures beacon latency with ICMP pings, which browsers can't send. The example profile has no `latencies` rule, and the matchmaker places the server based on the players' public IPs. Desktop builds can turn on `Use Latency Beacons` if you add a `latencies` rule to a separate profile.
 - **The auth token ships in the client build**, as with any game client using the matchmaker. It gives no access to your Edgegap account.
 - **Abandoned tickets expire on their own.** Browsers may close a tab without notifying the game, so an abandoned ticket is removed after `ticket_expiration_period` instead of immediately.
+
+## Set up with the API
+
+Everything the dashboard does for this sample is also an API call. `scripts/edgegap-setup.ps1` (or `.sh`, needs `curl` and `jq`) runs them all, reads `EDGEGAP_API_TOKEN` from the environment, reuses what already exists and prints the matchmaker URL and token without writing them to a tracked file:
+
+```powershell
+$env:EDGEGAP_API_TOKEN = "token <your API token>"
+./scripts/edgegap-setup.ps1 -Image <local image>     # registry, image push, app, version, matchmaker
+./scripts/edgegap-setup.ps1 -Delete                  # stop and delete the matchmaker
+```
+
+The same steps with `curl` (`$TOKEN` is the full `token ...` value):
+
+```bash
+API=https://api.edgegap.com
+# 1. Registry project (idempotent), then a short-lived credential for docker login
+curl -s -X POST $API/v3/container-registry -H "authorization: $TOKEN"
+curl -s -X POST $API/v3/container-registry/short-lived-credentials -H "authorization: $TOKEN" \
+  -H 'content-type: application/json' -d '{"label":"tanks-setup"}'      # id, username, secret
+echo "$SECRET" | docker login registry.edgegap.com --username "$USERNAME" --password-stdin
+docker tag <local image> registry.edgegap.com/<project>/webgl-mirror-tanks:<tag>
+docker push registry.edgegap.com/<project>/webgl-mirror-tanks:<tag>
+curl -s -X DELETE $API/v3/container-registry/short-lived-credentials/<id> -H "authorization: $TOKEN"
+# 2. App and version
+curl -s -X POST $API/v1/app -H "authorization: $TOKEN" -H 'content-type: application/json' \
+  -d '{"name":"webgl-mirror-tanks","is_active":true,"image":"<base64 image>"}'
+curl -s -X POST $API/v1/app/webgl-mirror-tanks/version -H "authorization: $TOKEN" -H 'content-type: application/json' \
+  -d '{"name":"<tag>","is_active":true,"docker_repository":"registry.edgegap.com","registry_profile":"Edgegap","docker_image":"<project>/webgl-mirror-tanks","docker_tag":"<tag>","req_cpu":1024,"req_memory":2048,"req_video":0,"max_duration":60,"ports":[{"port":7778,"protocol":"WS","to_check":true,"tls_upgrade":true,"name":"gameport"}]}'
+# 3. Matchmaker: create from matchmaker-config.json (without its "version" key), start, read URL + token
+curl -s -X POST $API/v3/managed-services/matchmaking/instances -H "authorization: $TOKEN" -H 'content-type: application/json' \
+  -d '{"name":"mirror-tanks-webgl","config":{...},"tier":"free","location":null,"service_version":"3.3.3"}'
+curl -s -X POST $API/v3/managed-services/matchmaking/instances/<id>/start -H "authorization: $TOKEN"
+curl -s $API/v3/managed-services/matchmaking/instances/<id>/access -H "authorization: $TOKEN"   # url + token
+```
+
+The dashboard stays available as an alternative for each step. Free-tier matchmakers restart every 3 hours (URL and token stay the same).
 
 ## License
 
